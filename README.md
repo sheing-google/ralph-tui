@@ -211,7 +211,7 @@ ralph-tui/
 - [Handlebars](https://handlebarsjs.com) - Prompt templating
 - [Zod](https://zod.dev) - Configuration validation
 
-See [CLAUDE.md](CLAUDE.md) for detailed development guidelines.
+See [AGENTS.md](AGENTS.md) for detailed development guidelines.
 
 ## Credits
 
