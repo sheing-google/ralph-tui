@@ -51,6 +51,9 @@ export interface PrdChatAppProps {
 
   prdSkillSource?: string;
 
+  /** Custom initial prompt for PRD creation */
+  initialPrompt?: string;
+
   /** Callback when PRD is successfully generated */
   onComplete: (result: PrdCreationResult) => void;
 
@@ -189,6 +192,7 @@ export function PrdChatApp({
   timeout = 180000,
   prdSkill,
   prdSkillSource,
+  initialPrompt,
   onComplete,
   onCancel,
   onError,
@@ -202,9 +206,13 @@ export function PrdChatApp({
   const [featureName, setFeatureName] = useState<string | null>(null);
 
   // Chat state
-  const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE]);
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    initialPrompt
+      ? [{ role: 'user', content: initialPrompt, timestamp: new Date() }]
+      : [WELCOME_MESSAGE]
+  );
   const [inputValue, setInputValue] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
+  const [isLoading, setIsLoading] = useState(!!initialPrompt);
   const [loadingStatus, setLoadingStatus] = useState('');
   const [streamingChunk, setStreamingChunk] = useState('');
   const [error, setError] = useState<string | undefined>();
@@ -257,11 +265,56 @@ export function PrdChatApp({
     engineRef.current = engine;
     taskEngineRef.current = taskEngine;
 
+    // If there's an initial prompt, send it automatically
+    if (initialPrompt) {
+      const sendInitialPrompt = async () => {
+        if (!engineRef.current) return;
+
+        setLoadingStatus('Sending to agent...');
+        setError(undefined);
+
+        try {
+          const result = await engineRef.current.sendMessage(initialPrompt, {
+            onChunk: (chunk) => {
+              if (isMountedRef.current) {
+                setStreamingChunk((prev) => prev + chunk);
+              }
+            },
+            onStatus: (status) => {
+              if (isMountedRef.current) {
+                setLoadingStatus(status);
+              }
+            },
+          });
+
+          if (isMountedRef.current) {
+            if (result.success && result.response) {
+              setMessages((prev) => [...prev, result.response!]);
+              setStreamingChunk('');
+            } else if (!result.success) {
+              setError(result.error || 'Failed to get response');
+            }
+          }
+        } catch (err) {
+          const errorMsg = err instanceof Error ? err.message : String(err);
+          if (isMountedRef.current) {
+            setError(errorMsg);
+          }
+        } finally {
+          if (isMountedRef.current) {
+            setIsLoading(false);
+            setLoadingStatus('');
+          }
+        }
+      };
+      void sendInitialPrompt();
+    }
+
     return () => {
       isMountedRef.current = false;
       unsubscribe();
     };
-  }, [agent, cwd, timeout, prdSkill, prdSkillSource, onError]);
+  }, [agent, cwd, timeout, prdSkill, prdSkillSource, initialPrompt, onError]);
 
   /**
    * Handle PRD detection - save file and switch to review phase
