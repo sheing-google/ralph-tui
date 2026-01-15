@@ -481,6 +481,7 @@ async function showEpicSelectionTui(
   return new Promise(async (resolve) => {
     const renderer = await createCliRenderer({
       exitOnCtrlC: false,
+      useKittyKeyboard: { disambiguate: true, alternateKeys: true },
     });
 
     const root = createRoot(renderer);
