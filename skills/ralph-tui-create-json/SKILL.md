@@ -54,9 +54,10 @@ Extract:
   "description": "[Feature description from PRD]",
   "userStories": [
     {
-      "id": "US-001",
-      "title": "[Story title]",
-      "description": "As a [user], I want [feature] so that [benefit]",
+      "id": "T-001",
+      "type": "task",
+      "title": "[Task title]",
+      "description": "[Concise description of technical work]",
       "acceptanceCriteria": [
         "Criterion 1 from PRD",
         "Criterion 2 from PRD",
@@ -70,10 +71,11 @@ Extract:
     },
     {
       "id": "US-002",
-      "title": "[UI Story that depends on US-001]",
-      "description": "...",
+      "type": "story",
+      "title": "[UI Story that depends on T-001]",
+      "description": "As a [user], I want [feature] so that [benefit]",
       "acceptanceCriteria": [
-        "...",
+        "Criterion 1 from PRD",
         "pnpm typecheck passes",
         "pnpm lint passes",
         "Verify in browser using dev-browser skill"
@@ -81,7 +83,7 @@ Extract:
       "priority": 2,
       "passes": false,
       "notes": "",
-      "dependsOn": ["US-001"]
+      "dependsOn": ["T-001"]
     }
   ]
 }
@@ -89,9 +91,36 @@ Extract:
 
 ---
 
+## Task Types: Story vs. Task
+
+To improve clarity, distinguish between user-facing stories and technical tasks by adding an optional `type` field.
+
+| Prefix | Type    | When to Use                                                          |
+|--------|---------|----------------------------------------------------------------------|
+| `US-xxx` | `story` | User-facing features with "As a [user]" format                       |
+| `T-xxx`  | `task`  | Technical work: schema changes, migrations, refactoring, backend logic |
+
+If the `type` field is omitted, it defaults to `"story"` for backwards compatibility.
+
+### Guidance for Distinguishing Types
+
+| Indicator                       | Type  |
+|---------------------------------|-------|
+| "As a [user], I want..."        | Story |
+| "As a developer, I need..."     | Task (rewrite without "As a" format) |
+| Database/schema work            | Task  |
+| Migrations                      | Task  |
+| Backend logic                   | Task  |
+| API endpoints                   | Task  |
+| UI components                   | Story |
+| User interactions               | Story |
+| FR-xxx items from PRD           | Task  |
+
+---
+
 ## Story Size: The #1 Rule
 
-**Each story must be completable in ONE ralph-tui iteration (~one agent context window).**
+**Each story or task must be completable in ONE ralph-tui iteration (~one agent context window).**
 
 Ralph-tui spawns a fresh agent instance per iteration with no memory of previous work. If a story is too big, the agent runs out of context before finishing.
 
@@ -157,15 +186,19 @@ Each story's acceptance criteria should include:
 
 ## Conversion Rules
 
-1. **Extract Quality Gates** from PRD first
-2. **Each user story → one JSON entry**
-3. **IDs**: Sequential (US-001, US-002, etc.)
-4. **Priority**: Based on dependency order (1 = highest)
-5. **dependsOn**: Array of story IDs this story requires
-6. **All stories**: `passes: false` and empty `notes`
-7. **branchName**: Derive from feature name, kebab-case, prefixed with `ralph/`
-8. **Acceptance criteria**: Story criteria + quality gates appended
-9. **UI stories**: Also append UI-specific gates (browser verification)
+1. **Extract Quality Gates** from PRD first.
+2. **Identify Item Type**:
+   - **`US-xxx` (User Story)**: Items with "As a [user]..." format. Set `type: "story"`.
+   - **`T-xxx` (Technical Task)**: Technical work like schema changes, backend logic, or refactoring. Set `type: "task"`.
+   - **`FR-xxx` (Functional Requirement)**: Convert these to `T-xxx` technical tasks with `type: "task"`.
+3. **Each user story/task → one JSON entry**.
+4. **IDs**: Sequential (`T-001`, `US-002`, etc.).
+5. **Priority**: Based on dependency order (1 = highest).
+6. **dependsOn**: Array of story/task IDs this item requires.
+7. **All items**: `passes: false` and empty `notes`.
+8. **branchName**: Derive from feature name, kebab-case, prefixed with `ralph/`.
+9. **Acceptance criteria**: Item criteria + quality gates appended.
+10. **UI stories**: Also append UI-specific gates (browser verification).
 
 ---
 
@@ -199,10 +232,10 @@ These commands must pass for every user story:
 For UI stories, also include:
 - Verify in browser using dev-browser skill
 
-## User Stories
+## User Stories & Tasks
 
-### US-001: Add priority field to database
-**Description:** As a developer, I need to store task priority.
+### T-001: Add priority column to database
+**Description:** Add priority column to store task priority.
 
 **Acceptance Criteria:**
 - [ ] Add priority column: 1-4 (default 2)
@@ -231,9 +264,10 @@ For UI stories, also include:
   "description": "Add priority levels to tasks",
   "userStories": [
     {
-      "id": "US-001",
-      "title": "Add priority field to database",
-      "description": "As a developer, I need to store task priority.",
+      "id": "T-001",
+      "type": "task",
+      "title": "Add priority column to database",
+      "description": "Add priority column to store task priority.",
       "acceptanceCriteria": [
         "Add priority column: 1-4 (default 2)",
         "Migration runs successfully",
@@ -247,6 +281,7 @@ For UI stories, also include:
     },
     {
       "id": "US-002",
+      "type": "story",
       "title": "Display priority badge on task cards",
       "description": "As a user, I want to see task priority at a glance.",
       "acceptanceCriteria": [
@@ -259,10 +294,11 @@ For UI stories, also include:
       "priority": 2,
       "passes": false,
       "notes": "",
-      "dependsOn": ["US-001"]
+      "dependsOn": ["T-001"]
     },
     {
       "id": "US-003",
+      "type": "story",
       "title": "Add priority filter dropdown",
       "description": "As a user, I want to filter tasks by priority.",
       "acceptanceCriteria": [

@@ -56,14 +56,39 @@ bd create --type=epic \
   --description="[Feature description from PRD]" \
   --labels="ralph,feature"
 
-# Create child bead (with quality gates in acceptance criteria)
-bd create \
+# Create child bead (story or task)
+bd create --type=story|task \
   --parent=EPIC_ID \
-  --title="[Story Title]" \
-  --description="[Story description with acceptance criteria INCLUDING quality gates]" \
+  --title="[T-xxx|US-xxx]: [Title]" \
+  --description="[Description with acceptance criteria INCLUDING quality gates]" \
   --priority=[1-4] \
   --labels="ralph,task"
 ```
+
+---
+
+## Task Types: Story vs. Task
+
+To improve clarity, distinguish between user-facing stories and technical tasks.
+
+| Prefix | Type    | When to Use                                                          |
+|--------|---------|----------------------------------------------------------------------|
+| `US-xxx` | `story` | User-facing features with "As a [user]" format                       |
+| `T-xxx`  | `task`  | Technical work: schema changes, migrations, refactoring, backend logic |
+
+### Guidance for Distinguishing Types
+
+| Indicator                       | Type  |
+|---------------------------------|-------|
+| "As a [user], I want..."        | Story |
+| "As a developer, I need..."     | Task (rewrite without "As a" format) |
+| Database/schema work            | Task  |
+| Migrations                      | Task  |
+| Backend logic                   | Task  |
+| API endpoints                   | Task  |
+| UI components                   | Story |
+| User interactions               | Story |
+| FR-xxx items from PRD           | Task  |
 
 ---
 
@@ -155,15 +180,19 @@ Each bead's description should include acceptance criteria with:
 
 ## Conversion Rules
 
-1. **Extract Quality Gates** from PRD first
-2. **Each user story → one bead**
-3. **First story**: No dependencies (creates foundation)
-4. **Subsequent stories**: Depend on their predecessors (UI depends on backend, etc.)
-5. **Priority**: Based on dependency order, then document order (0=critical, 2=medium, 4=backlog)
-6. **Labels**: Epic gets `ralph,feature`; Tasks get `ralph,task`
-7. **All stories**: `status: "open"`
-8. **Acceptance criteria**: Story criteria + quality gates appended
-9. **UI stories**: Also append UI-specific gates (browser verification)
+1. **Extract Quality Gates** from PRD first.
+2. **Identify Item Type**:
+   - **`US-xxx` (User Story)**: Items with "As a [user]..." format. Set bead type to `story`.
+   - **`T-xxx` (Technical Task)**: Technical work like schema changes, backend logic, or refactoring. Set bead type to `task`.
+   - **`FR-xxx` (Functional Requirement)**: Convert these to `T-xxx` technical tasks.
+3. **Each user story/task → one bead**.
+4. **First story**: No dependencies (creates foundation).
+5. **Subsequent stories**: Depend on their predecessors (UI depends on backend, etc.).
+6. **Priority**: Based on dependency order, then document order (0=critical, 2=medium, 4=backlog).
+7. **Labels**: Epic gets `ralph,feature`; child beads get `ralph,task`.
+8. **All stories**: `status: "open"`.
+9. **Acceptance criteria**: Story criteria + quality gates appended.
+10. **UI stories**: Also append UI-specific gates (browser verification).
 
 ---
 
@@ -205,10 +234,10 @@ These commands must pass for every user story:
 For UI stories, also include:
 - Verify in browser using dev-browser skill
 
-## User Stories
+## User Stories & Tasks
 
-### US-001: Add investorType field to investor table
-**Description:** As a developer, I need to categorize investors as 'cold' or 'friend'.
+### T-001: Add investorType column to database
+**Description:** Add `investorType` column to categorize investors as 'cold' or 'friend'.
 
 **Acceptance Criteria:**
 - [ ] Add investorType column: 'cold' | 'friend' (default 'cold')
@@ -238,10 +267,10 @@ bd create --type=epic \
   --description="Warm outreach for deck feedback" \
   --labels="ralph,feature"
 
-# US-001: No deps (first - creates schema)
-bd create --parent=ralph-tui-abc \
-  --title="US-001: Add investorType field to investor table" \
-  --description="As a developer, I need to categorize investors as 'cold' or 'friend'.
+# T-001: Technical task (database schema)
+bd create --type=task --parent=ralph-tui-abc \
+  --title="T-001: Add investorType column to database" \
+  --description="Add `investorType` column to categorize investors as 'cold' or 'friend'.
 
 ## Acceptance Criteria
 - [ ] Add investorType column: 'cold' | 'friend' (default 'cold')
@@ -251,8 +280,8 @@ bd create --parent=ralph-tui-abc \
   --priority=1 \
   --labels="ralph,task"
 
-# US-002: UI story (gets browser verification too)
-bd create --parent=ralph-tui-abc \
+# US-002: User story (UI component)
+bd create --type=story --parent=ralph-tui-abc \
   --title="US-002: Add type toggle to investor list rows" \
   --description="As Ryan, I want to toggle investor type directly from the list.
 
@@ -266,11 +295,11 @@ bd create --parent=ralph-tui-abc \
   --priority=2 \
   --labels="ralph,task"
 
-# Add dependency: US-002 depends on US-001
+# Add dependency: US-002 depends on T-001
 bd dep add ralph-tui-002 ralph-tui-001
 
-# US-003: UI story
-bd create --parent=ralph-tui-abc \
+# US-003: User story (UI component)
+bd create --type=story --parent=ralph-tui-abc \
   --title="US-003: Filter investors by type" \
   --description="As Ryan, I want to filter the list to see just friends or cold.
 
