@@ -105,10 +105,10 @@ For UI stories, also include:
 This section is extracted by conversion tools (ralph-tui-create-json, ralph-tui-create-beads) and appended to each story's acceptance criteria.
 
 ### 4. User Stories
-Each story needs:
+Use **User Stories (`US-xxx`)** for user-facing features. Each story needs:
 - **Title:** Short descriptive name
 - **Description:** "As a [user], I want [feature] so that [benefit]"
-- **Acceptance Criteria:** Verifiable checklist of what "done" means
+- **Acceptance Criteria:** Verifiable checklist of what "done" means for the user.
 
 Each story should be small enough to implement in one focused AI agent session.
 
@@ -131,9 +131,12 @@ Each story should be small enough to implement in one focused AI agent session.
 - Each story should be independently completable
 
 ### 5. Functional Requirements
-Numbered list of specific functionalities:
-- "FR-1: The system must allow users to..."
-- "FR-2: When a user clicks X, the system must..."
+Numbered list of specific technical requirements, constraints, or backend logic.
+
+- "FR-1: The system must use a PostgreSQL database."
+- "FR-2: All API endpoints must validate input schemas."
+
+**Note:** Downstream conversion skills (like `ralph-tui-create-beads` or `ralph-tui-create-json`) will convert `FR-xxx` items into **Technical Tasks (`T-xxx`)**. This is the place to define database schema changes, migrations, or other non-user-facing work.
 
 Be explicit and unambiguous.
 
@@ -158,6 +161,7 @@ Remaining questions or areas needing clarification.
 The PRD will be executed by AI coding agents via ralph-tui. Therefore:
 
 - Be explicit and unambiguous
+- **Distinguish between User Stories (user-facing) and Functional Requirements (technical tasks).**
 - User stories should be small (completable in one session)
 - Acceptance criteria must be machine-verifiable where possible
 - Include specific file paths if you know them
