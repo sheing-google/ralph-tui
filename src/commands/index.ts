@@ -68,3 +68,8 @@ export {
   parseDocsArgs,
   printDocsHelp,
 } from './docs.js';
+
+export {
+  executeProjectCommand,
+  printProjectHelp,
+} from './project.js';

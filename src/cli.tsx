@@ -18,6 +18,7 @@ import {
   executeCreatePrdCommand,
   executeConvertCommand,
   executeDocsCommand,
+  executeProjectCommand,
 } from './commands/index.js';
 
 /**
@@ -43,6 +44,7 @@ Commands:
   template init       Copy default template for customization
   plugins agents      List available agent plugins
   plugins trackers    List available tracker plugins
+  project <cmd>       List and switch between projects
   docs [section]      Open documentation in browser
   help, --help, -h    Show this help message
   version, --version, -v  Show version number
@@ -93,6 +95,7 @@ Examples:
   ralph-tui logs --clean --keep 10       # Clean up old logs
   ralph-tui plugins agents               # List agent plugins
   ralph-tui plugins trackers             # List tracker plugins
+  cd $(ralph-tui project switch my-project) # Switch to a project
   ralph-tui template show                # Show current prompt template
   ralph-tui template init                # Create custom template
   ralph-tui docs                         # Open documentation in browser
@@ -184,6 +187,12 @@ async function handleSubcommand(args: string[]): Promise<boolean> {
   // Docs command
   if (command === 'docs') {
     await executeDocsCommand(args.slice(1));
+    return true;
+  }
+
+  // Project command
+  if (command === 'project') {
+    await executeProjectCommand(args.slice(1));
     return true;
   }
 
