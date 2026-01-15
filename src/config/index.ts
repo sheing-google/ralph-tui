@@ -498,13 +498,18 @@ export async function buildConfig(
       epicId: options.epicId,
     };
   }
-  if (options.prdPath) {
+
+  // Determine prdPath: CLI option takes precedence over stored config
+  const prdPath =
+    options.prdPath ?? (trackerConfig.options?.path as string | undefined);
+
+  if (prdPath) {
     // Map prdPath to 'path' for JSON tracker compatibility
     // JSON tracker expects config.path, but CLI uses --prd for better UX
     trackerConfig.options = {
       ...trackerConfig.options,
-      prdPath: options.prdPath,
-      path: options.prdPath,
+      prdPath: prdPath,
+      path: prdPath,
     };
   }
 
