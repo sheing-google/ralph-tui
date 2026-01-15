@@ -42,6 +42,12 @@ export interface CreatePrdArgs {
   prdSkill?: string;
 
   prdSkillSource?: string;
+
+  /** Number of times to run the PRD creation loop */
+  loop?: number;
+
+  /** Custom initial prompt for PRD creation */
+  prompt?: string;
 }
 
 /**
@@ -73,6 +79,13 @@ export function parseCreatePrdArgs(args: string[]): CreatePrdArgs {
       }
     } else if (arg === '--prd-skill') {
       result.prdSkill = args[++i];
+    } else if (arg === '--loop' || arg === '-l') {
+      const loop = parseInt(args[++i] ?? '', 10);
+      if (!isNaN(loop)) {
+        result.loop = loop;
+      }
+    } else if (arg === '--prompt' || arg === '-p') {
+      result.prompt = args[++i];
     } else if (arg === '--help' || arg === '-h') {
       printCreatePrdHelp();
       process.exit(0);
@@ -99,6 +112,8 @@ Options:
   --timeout, -t <ms>     Timeout for AI agent calls (default: 180000)
   --prd-skill <name>     PRD skill folder inside skills_dir
   --force, -f            Overwrite existing files without prompting
+  --loop, -l <number>    Run PRD creation in a loop for a fixed number of iterations
+  --prompt, -p <string>  Use a custom initial prompt for PRD creation
   --help, -h             Show this help message
 
 Description:
@@ -117,6 +132,8 @@ Examples:
   ralph-tui prime                           # Alias for create-prd
   ralph-tui create-prd --agent claude       # Use specific agent
   ralph-tui create-prd --output ./docs      # Save PRD to custom directory
+  ralph-tui create-prd --loop 3             # Run PRD creation in a loop 3 times
+  ralph-tui create-prd --prompt "Build a weather app" # Use a custom initial prompt
 `);
 }
 
@@ -282,6 +299,7 @@ async function runChatMode(parsedArgs: CreatePrdArgs): Promise<PrdCreationResult
         timeout={timeout}
         prdSkill={parsedArgs.prdSkill}
         prdSkillSource={parsedArgs.prdSkillSource}
+        initialPrompt={parsedArgs.prompt}
         onComplete={handleComplete}
         onCancel={handleCancel}
         onError={handleError}
@@ -318,22 +336,35 @@ export async function executeCreatePrdCommand(args: string[]): Promise<void> {
     );
   }
 
-  const result = await runChatMode(parsedArgs);
+  const loopCount = parsedArgs.loop || 1;
+  let lastResult: PrdCreationResult | null = null;
 
-  // If cancelled or no result, exit
-  if (!result) {
-    process.exit(0);
+  for (let i = 0; i < loopCount; i++) {
+    if (loopCount > 1) {
+      console.log(`\n--- Running PRD Creation Iteration ${i + 1} of ${loopCount} ---\n`);
+    }
+
+    const result = await runChatMode(parsedArgs);
+
+    // If cancelled or no result, exit
+    if (!result) {
+      if (loopCount > 1) {
+        console.log('Loop cancelled.');
+      }
+      break;
+    }
+    lastResult = result;
   }
 
   // If a tracker format was selected, launch ralph-tui with the tasks loaded
-  if (result.selectedTracker) {
+  if (lastResult && lastResult.selectedTracker) {
     console.log('');
     console.log('Launching Ralph TUI with your new tasks...');
     console.log('');
 
     const runArgs: string[] = [];
 
-    if (result.selectedTracker === 'json') {
+    if (lastResult.selectedTracker === 'json') {
       // JSON tracker: pass the prd.json path (skill creates it in tasks/ alongside PRD markdown)
       runArgs.push('--prd', './tasks/prd.json');
     }
