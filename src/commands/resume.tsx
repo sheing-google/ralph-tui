@@ -97,6 +97,7 @@ async function runWithTui(
 
   const renderer = await createCliRenderer({
     exitOnCtrlC: false,
+    useKittyKeyboard: { disambiguate: true, alternateKeys: true },
   });
 
   const root = createRoot(renderer);
