@@ -349,16 +349,23 @@ export class JsonTrackerPlugin extends BaseTrackerPlugin {
   }
 
   getSetupQuestions(): SetupQuestion[] {
-    // Note: path to prd.json is NOT asked here - it should be specified via CLI flag (--prd)
-    // when starting the TUI, not saved in config. The prd.json file may change between runs.
-    return [];
+    return [
+      {
+        id: 'path',
+        type: 'text',
+        prompt: 'Path to prd.json file',
+        default: 'prd.json',
+        help: 'The path to the JSON file containing your product requirements document.',
+      },
+    ];
   }
 
   override async validateSetup(
-    _answers: Record<string, unknown>
+    answers: Record<string, unknown>
   ): Promise<string | null> {
-    // Note: path is validated at runtime when specified via CLI (--prd), not during setup
-    // The JSON tracker just needs to exist; actual file validation happens when starting a run
+    if (!answers.path || typeof answers.path !== 'string') {
+      return 'Path is required for the JSON tracker.';
+    }
     return null;
   }
 
