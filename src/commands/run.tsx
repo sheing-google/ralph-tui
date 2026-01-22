@@ -787,34 +787,41 @@ async function runWithTui(
           sound: notificationOptions.soundMode,
         });
       }
-    } else if (event.type === 'engine:stopped' && event.reason === 'max_iterations') {
-      // Send max iterations notification if enabled
-      if (notificationOptions?.notificationsEnabled && engineStartTime) {
-        const durationMs = Date.now() - engineStartTime.getTime();
-        const engineState = engine.getState();
-        const tasksRemaining = engineState.totalTasks - event.tasksCompleted;
-        sendMaxIterationsNotification({
-          iterationsRun: event.totalIterations,
-          tasksCompleted: event.tasksCompleted,
-          tasksRemaining,
-          durationMs,
-          sound: notificationOptions.soundMode,
-        });
+      gracefulShutdown().catch(() => {});
+    } else if (event.type === 'engine:stopped') {
+      // Handle notifications for specific stop reasons
+      if (event.reason === 'max_iterations') {
+        if (notificationOptions?.notificationsEnabled && engineStartTime) {
+          const durationMs = Date.now() - engineStartTime.getTime();
+          const engineState = engine.getState();
+          const tasksRemaining = engineState.totalTasks - event.tasksCompleted;
+          sendMaxIterationsNotification({
+            iterationsRun: event.totalIterations,
+            tasksCompleted: event.tasksCompleted,
+            tasksRemaining,
+            durationMs,
+            sound: notificationOptions.soundMode,
+          });
+        }
+      } else if (event.reason === 'error') {
+        if (notificationOptions?.notificationsEnabled && engineStartTime) {
+          const durationMs = Date.now() - engineStartTime.getTime();
+          sendErrorNotification({
+            errorSummary: lastError ?? 'Unknown error',
+            tasksCompleted: event.tasksCompleted,
+            durationMs,
+            sound: notificationOptions.soundMode,
+          });
+        }
+      }
+
+      // Auto-quit when engine stops for any reason (except interrupt, which is handled by user)
+      if (event.reason !== 'interrupted') {
+        gracefulShutdown().catch(() => {});
       }
     } else if (event.type === 'iteration:failed' && event.action === 'abort') {
       // Track the error for notification when engine stops
       lastError = event.error;
-    } else if (event.type === 'engine:stopped' && event.reason === 'error') {
-      // Send error notification if enabled
-      if (notificationOptions?.notificationsEnabled && engineStartTime) {
-        const durationMs = Date.now() - engineStartTime.getTime();
-        sendErrorNotification({
-          errorSummary: lastError ?? 'Unknown error',
-          tasksCompleted: event.tasksCompleted,
-          durationMs,
-          sound: notificationOptions.soundMode,
-        });
-      }
     }
   });
 
