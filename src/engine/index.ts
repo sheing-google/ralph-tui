@@ -320,31 +320,9 @@ export class ExecutionEngine {
    */
   private async runLoop(): Promise<void> {
     while (!this.shouldStop) {
-      // Check if pausing - if so, transition to paused and wait
-      if (this.state.status === 'pausing') {
-        this.state.status = 'paused';
-        this.emit({
-          type: 'engine:paused',
-          timestamp: new Date().toISOString(),
-          currentIteration: this.state.currentIteration,
-        });
-
-        // Wait until resumed
-        while (this.state.status === 'paused' && !this.shouldStop) {
-          await this.delay(100); // Poll every 100ms
-        }
-
-        // If we were stopped while paused, exit the loop
-        if (this.shouldStop) {
-          break;
-        }
-
-        // Emit resumed event and continue
-        this.emit({
-          type: 'engine:resumed',
-          timestamp: new Date().toISOString(),
-          fromIteration: this.state.currentIteration,
-        });
+      // Handle pausing
+      if (await this.handlePausing()) {
+        break;
       }
 
       // Attempt primary agent recovery at the start of each iteration
@@ -353,37 +331,8 @@ export class ExecutionEngine {
         await this.attemptPrimaryAgentRecovery();
       }
 
-      // Check max iterations
-      if (
-        this.config.maxIterations > 0 &&
-        this.state.currentIteration >= this.config.maxIterations
-      ) {
-        this.emit({
-          type: 'engine:stopped',
-          timestamp: new Date().toISOString(),
-          reason: 'max_iterations',
-          totalIterations: this.state.currentIteration,
-          tasksCompleted: this.state.tasksCompleted,
-        });
-        break;
-      }
-
-      // Check if all tasks complete
-      const isComplete = await this.tracker!.isComplete();
-      if (isComplete) {
-        this.emit({
-          type: 'all:complete',
-          timestamp: new Date().toISOString(),
-          totalCompleted: this.state.tasksCompleted,
-          totalIterations: this.state.currentIteration,
-        });
-        this.emit({
-          type: 'engine:stopped',
-          timestamp: new Date().toISOString(),
-          reason: 'completed',
-          totalIterations: this.state.currentIteration,
-          tasksCompleted: this.state.tasksCompleted,
-        });
+      // Check for stop conditions
+      if (await this.checkStopConditions()) {
         break;
       }
 
@@ -427,6 +376,76 @@ export class ExecutionEngine {
         await this.delay(this.config.iterationDelay);
       }
     }
+  }
+
+  /**
+   * Handle pausing and resuming the engine.
+   * @returns {Promise<boolean>} - True if the loop should stop, false otherwise.
+   */
+  private async handlePausing(): Promise<boolean> {
+    if (this.state.status === 'pausing') {
+      this.state.status = 'paused';
+      this.emit({
+        type: 'engine:paused',
+        timestamp: new Date().toISOString(),
+        currentIteration: this.state.currentIteration,
+      });
+
+      while (this.state.status === 'paused' && !this.shouldStop) {
+        await this.delay(100);
+      }
+
+      if (this.shouldStop) {
+        return true;
+      }
+
+      this.emit({
+        type: 'engine:resumed',
+        timestamp: new Date().toISOString(),
+        fromIteration: this.state.currentIteration,
+      });
+    }
+    return false;
+  }
+
+  /**
+   * Check for stop conditions and emit events if met.
+   * @returns {Promise<boolean>} - True if the loop should stop, false otherwise.
+   */
+  private async checkStopConditions(): Promise<boolean> {
+    if (
+      this.config.maxIterations > 0 &&
+      this.state.currentIteration >= this.config.maxIterations
+    ) {
+      this.emit({
+        type: 'engine:stopped',
+        timestamp: new Date().toISOString(),
+        reason: 'max_iterations',
+        totalIterations: this.state.currentIteration,
+        tasksCompleted: this.state.tasksCompleted,
+      });
+      return true;
+    }
+
+    const isComplete = await this.tracker!.isComplete();
+    if (isComplete) {
+      this.emit({
+        type: 'all:complete',
+        timestamp: new Date().toISOString(),
+        totalCompleted: this.state.tasksCompleted,
+        totalIterations: this.state.currentIteration,
+      });
+      this.emit({
+        type: 'engine:stopped',
+        timestamp: new Date().toISOString(),
+        reason: 'completed',
+        totalIterations: this.state.currentIteration,
+        tasksCompleted: this.state.tasksCompleted,
+      });
+      return true;
+    }
+
+    return false;
   }
 
   /**
