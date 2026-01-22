@@ -5,8 +5,8 @@
  */
 
 import type {
-  ActiveAgentState,
   ActiveAgentReason,
+  ActiveAgentState,
   AgentRecoveryAttemptedEvent,
   AgentSwitchedEvent,
   AllAgentsLimitedEvent,
@@ -17,32 +17,26 @@ import type {
   EngineSubagentState,
   ErrorHandlingConfig,
   ErrorHandlingStrategy,
+  IterationRateLimitedEvent,
   IterationResult,
   IterationStatus,
-  IterationRateLimitedEvent,
   RateLimitState,
   SubagentTreeNode,
 } from './types.js';
 import { toEngineSubagentState } from './types.js';
 import type { RalphConfig, RateLimitHandlingConfig } from '../config/types.js';
 import { DEFAULT_RATE_LIMIT_HANDLING } from '../config/types.js';
-import { RateLimitDetector, type RateLimitDetectionResult } from './rate-limit-detector.js';
+import { RateLimitDetector } from './rate-limit-detector.js';
 import type { TrackerPlugin, TrackerTask } from '../plugins/trackers/types.js';
 import type { AgentPlugin, AgentExecutionHandle } from '../plugins/agents/types.js';
 import { getAgentRegistry } from '../plugins/agents/registry.js';
 import { getTrackerRegistry } from '../plugins/trackers/registry.js';
 import { SubagentTraceParser } from '../plugins/agents/tracing/parser.js';
 import type { SubagentEvent } from '../plugins/agents/tracing/types.js';
-import { ClaudeAgentPlugin } from '../plugins/agents/builtin/claude.js';
 import { updateSessionIteration, updateSessionStatus, updateSessionMaxIterations } from '../session/index.js';
-import { saveIterationLog, buildSubagentTrace, createProgressEntry, appendProgress, getRecentProgressSummary } from '../logs/index.js';
 import type { AgentSwitchEntry } from '../logs/index.js';
-import { renderPrompt } from '../templates/index.js';
-
-/**
- * Pattern to detect completion signal in agent output
- */
-const PROMISE_COMPLETE_PATTERN = /<promise>\s*COMPLETE\s*<\/promise>/i;
+import { TaskManager } from './task-manager.js';
+import { Iteration } from './iteration.js';
 
 /**
  * Timeout for primary agent recovery test (5 seconds).
@@ -57,45 +51,6 @@ const PRIMARY_RECOVERY_TEST_TIMEOUT_MS = 5000;
 const PRIMARY_RECOVERY_TEST_PROMPT = 'Reply with just the word "ok".';
 
 /**
- * Build prompt for the agent based on task using the template system.
- * Falls back to a hardcoded default if template rendering fails.
- * Includes recent progress from previous iterations for context.
- */
-async function buildPrompt(task: TrackerTask, config: RalphConfig): Promise<string> {
-  // Load recent progress for context (last 5 iterations)
-  const recentProgress = await getRecentProgressSummary(config.cwd, 5);
-
-  // Use the template system
-  const result = renderPrompt(task, config, undefined, recentProgress);
-
-  if (result.success && result.prompt) {
-    return result.prompt;
-  }
-
-  // Log template error and fall back to simple format
-  console.error(`Template rendering failed: ${result.error}`);
-
-  // Fallback prompt
-  const lines: string[] = [];
-  lines.push('## Task');
-  lines.push(`**ID**: ${task.id}`);
-  lines.push(`**Title**: ${task.title}`);
-
-  if (task.description) {
-    lines.push('');
-    lines.push('## Description');
-    lines.push(task.description);
-  }
-
-  lines.push('');
-  lines.push('## Instructions');
-  lines.push('Complete the task described above. When finished, signal completion with:');
-  lines.push('<promise>COMPLETE</promise>');
-
-  return lines.join('\n');
-}
-
-/**
  * Execution engine for the agent loop
  */
 export class ExecutionEngine {
@@ -108,14 +63,12 @@ export class ExecutionEngine {
   private shouldStop = false;
   /** Track retry attempts per task */
   private retryCountMap: Map<string, number> = new Map();
-  /** Track skipped tasks to avoid retrying them */
-  private skippedTasks: Set<string> = new Set();
+  /** Task manager for handling task-related logic */
+  private taskManager: TaskManager | null = null;
   /** Parser for extracting subagent lifecycle events from agent output */
   private subagentParser: SubagentTraceParser;
   /** Rate limit detector for parsing agent output */
   private rateLimitDetector: RateLimitDetector;
-  /** Track rate limit retry attempts per task (separate from generic retries) */
-  private rateLimitRetryMap: Map<string, number> = new Map();
   /** Rate limit handling configuration */
   private rateLimitConfig: Required<RateLimitHandlingConfig>;
   /** Track agents that have been rate-limited for the current task (cleared on task completion) */
@@ -202,6 +155,7 @@ export class ExecutionEngine {
     // Get tracker instance
     const trackerRegistry = getTrackerRegistry();
     this.tracker = await trackerRegistry.getInstance(this.config.tracker);
+    this.taskManager = new TaskManager(this.tracker);
 
     // Sync tracker
     await this.tracker.sync();
@@ -320,75 +274,26 @@ export class ExecutionEngine {
    */
   private async runLoop(): Promise<void> {
     while (!this.shouldStop) {
-      // Check if pausing - if so, transition to paused and wait
-      if (this.state.status === 'pausing') {
-        this.state.status = 'paused';
-        this.emit({
-          type: 'engine:paused',
-          timestamp: new Date().toISOString(),
-          currentIteration: this.state.currentIteration,
-        });
+      await this.handlePause();
+      if (this.shouldStop) break;
 
-        // Wait until resumed
-        while (this.state.status === 'paused' && !this.shouldStop) {
-          await this.delay(100); // Poll every 100ms
-        }
-
-        // If we were stopped while paused, exit the loop
-        if (this.shouldStop) {
-          break;
-        }
-
-        // Emit resumed event and continue
-        this.emit({
-          type: 'engine:resumed',
-          timestamp: new Date().toISOString(),
-          fromIteration: this.state.currentIteration,
-        });
-      }
-
-      // Attempt primary agent recovery at the start of each iteration
-      // This allows the engine to switch back to the preferred agent when rate limits lift
       if (this.shouldRecoverPrimaryAgent()) {
         await this.attemptPrimaryAgentRecovery();
       }
 
-      // Check max iterations
-      if (
-        this.config.maxIterations > 0 &&
-        this.state.currentIteration >= this.config.maxIterations
-      ) {
+      const stopReason = await this.checkStopConditions();
+      if (stopReason) {
         this.emit({
           type: 'engine:stopped',
           timestamp: new Date().toISOString(),
-          reason: 'max_iterations',
+          reason: stopReason,
           totalIterations: this.state.currentIteration,
           tasksCompleted: this.state.tasksCompleted,
         });
         break;
       }
 
-      // Check if all tasks complete
-      const isComplete = await this.tracker!.isComplete();
-      if (isComplete) {
-        this.emit({
-          type: 'all:complete',
-          timestamp: new Date().toISOString(),
-          totalCompleted: this.state.tasksCompleted,
-          totalIterations: this.state.currentIteration,
-        });
-        this.emit({
-          type: 'engine:stopped',
-          timestamp: new Date().toISOString(),
-          reason: 'completed',
-          totalIterations: this.state.currentIteration,
-          tasksCompleted: this.state.tasksCompleted,
-        });
-        break;
-      }
-
-      // Get next task (excluding skipped tasks)
-      const task = await this.getNextAvailableTask();
+      const task = await this.taskManager!.getNextAvailableTask();
       if (!task) {
         this.emit({
           type: 'engine:stopped',
@@ -400,10 +305,9 @@ export class ExecutionEngine {
         break;
       }
 
-      // Run iteration with error handling
-      const result = await this.runIterationWithErrorHandling(task);
+      const result = await this.runIterationWithRetries(task);
+      this.processIterationResult(result);
 
-      // Check if we should abort
       if (result.status === 'failed' && this.config.errorHandling.strategy === 'abort') {
         this.emit({
           type: 'engine:stopped',
@@ -415,14 +319,6 @@ export class ExecutionEngine {
         break;
       }
 
-      // Update session
-      await updateSessionIteration(
-        this.config.cwd,
-        this.state.currentIteration,
-        this.state.tasksCompleted
-      );
-
-      // Wait between iterations
       if (this.config.iterationDelay > 0 && !this.shouldStop) {
         await this.delay(this.config.iterationDelay);
       }
@@ -430,538 +326,137 @@ export class ExecutionEngine {
   }
 
   /**
-   * Get the next available task, excluding skipped ones
+   * Handle pausing and resuming the engine.
    */
-  private async getNextAvailableTask(): Promise<TrackerTask | null> {
-    const tasks = await this.tracker!.getTasks({ status: ['open', 'in_progress'] });
+  private async handlePause(): Promise<void> {
+    if (this.state.status === 'pausing') {
+      this.state.status = 'paused';
+      this.emit({
+        type: 'engine:paused',
+        timestamp: new Date().toISOString(),
+        currentIteration: this.state.currentIteration,
+      });
 
-    for (const task of tasks) {
-      // Skip tasks that have been marked as skipped
-      if (this.skippedTasks.has(task.id)) {
-        continue;
+      while (this.state.status === 'paused' && !this.shouldStop) {
+        await this.delay(100);
       }
 
-      // Check if task is ready (no unresolved dependencies)
-      const isReady = await this.tracker!.isTaskReady(task.id);
-      if (isReady) {
-        return task;
+      if (!this.shouldStop) {
+        this.emit({
+          type: 'engine:resumed',
+          timestamp: new Date().toISOString(),
+          fromIteration: this.state.currentIteration,
+        });
       }
+    }
+  }
+
+  /**
+   * Check for conditions that should stop the execution loop.
+   */
+  private async checkStopConditions(): Promise<'max_iterations' | 'completed' | null> {
+    if (this.config.maxIterations > 0 && this.state.currentIteration >= this.config.maxIterations) {
+      return 'max_iterations';
+    }
+
+    if (await this.taskManager!.isComplete()) {
+      return 'completed';
     }
 
     return null;
   }
 
   /**
-   * Run iteration with error handling strategy
+   * Process the result of an iteration.
    */
-  private async runIterationWithErrorHandling(task: TrackerTask): Promise<IterationResult> {
-    const errorConfig = this.config.errorHandling;
-    let result = await this.runIteration(task);
-    this.state.iterations.push(result);
-
-    // Handle success
-    if (result.status !== 'failed') {
-      if (result.taskCompleted) {
-        this.state.tasksCompleted++;
-        // Clear retry count on success
-        this.retryCountMap.delete(task.id);
-      }
-      return result;
+  private processIterationResult(result: IterationResult): void {
+    if (result.taskCompleted) {
+      this.state.tasksCompleted++;
+      this.retryCountMap.delete(result.task.id);
     }
 
-    // Handle failure according to strategy
-    const errorMessage = result.error ?? 'Unknown error';
-
-    switch (errorConfig.strategy) {
-      case 'retry': {
-        const currentRetries = this.retryCountMap.get(task.id) ?? 0;
-
-        if (currentRetries < errorConfig.maxRetries) {
-          // Emit failed event with retry action
-          this.emit({
-            type: 'iteration:failed',
-            timestamp: new Date().toISOString(),
-            iteration: this.state.currentIteration,
-            error: errorMessage,
-            task,
-            action: 'retry',
-          });
-
-          // Emit retry event
-          this.emit({
-            type: 'iteration:retrying',
-            timestamp: new Date().toISOString(),
-            iteration: this.state.currentIteration,
-            retryAttempt: currentRetries + 1,
-            maxRetries: errorConfig.maxRetries,
-            task,
-            previousError: errorMessage,
-            delayMs: errorConfig.retryDelayMs,
-          });
-
-          // Update retry count
-          this.retryCountMap.set(task.id, currentRetries + 1);
-
-          // Wait before retry
-          if (errorConfig.retryDelayMs > 0 && !this.shouldStop) {
-            await this.delay(errorConfig.retryDelayMs);
-          }
-
-          // Recursively retry
-          if (!this.shouldStop) {
-            return this.runIterationWithErrorHandling(task);
-          }
-        } else {
-          // Max retries exceeded - treat as skip
-          const skipReason = `Max retries (${errorConfig.maxRetries}) exceeded: ${errorMessage}`;
-          this.emit({
-            type: 'iteration:failed',
-            timestamp: new Date().toISOString(),
-            iteration: this.state.currentIteration,
-            error: skipReason,
-            task,
-            action: 'skip',
-          });
-          this.emitSkipEvent(task, skipReason);
-          this.skippedTasks.add(task.id);
-          this.retryCountMap.delete(task.id);
-        }
-        break;
-      }
-
-      case 'skip': {
-        // Emit failed event with skip action
-        this.emit({
-          type: 'iteration:failed',
-          timestamp: new Date().toISOString(),
-          iteration: this.state.currentIteration,
-          error: errorMessage,
-          task,
-          action: 'skip',
-        });
-        this.emitSkipEvent(task, errorMessage);
-        this.skippedTasks.add(task.id);
-        break;
-      }
-
-      case 'abort': {
-        // Emit failed event with abort action
-        this.emit({
-          type: 'iteration:failed',
-          timestamp: new Date().toISOString(),
-          iteration: this.state.currentIteration,
-          error: errorMessage,
-          task,
-          action: 'abort',
-        });
-        break;
-      }
-    }
-
-    return result;
-  }
-
-  /**
-   * Emit a skip event for a task
-   */
-  private emitSkipEvent(task: TrackerTask, reason: string): void {
-    this.emit({
-      type: 'iteration:skipped',
-      timestamp: new Date().toISOString(),
-      iteration: this.state.currentIteration,
-      task,
-      reason,
-    });
-  }
-
-  /**
-   * Check agent output for rate limit conditions.
-   * Returns detection result if rate limit is detected.
-   */
-  private checkForRateLimit(
-    stdout: string,
-    stderr: string,
-    exitCode?: number
-  ): RateLimitDetectionResult {
-    if (!this.rateLimitConfig.enabled) {
-      return { isRateLimit: false };
-    }
-
-    return this.rateLimitDetector.detect({
-      stderr,
-      stdout,
-      exitCode,
-      agentId: this.config.agent.plugin,
-    });
-  }
-
-  /**
-   * Handle rate limit with exponential backoff retry.
-   * Returns true if retry should be attempted, false if max retries exceeded.
-   *
-   * @param task - The task that hit the rate limit
-   * @param rateLimitResult - The rate limit detection result
-   * @param iteration - Current iteration number
-   * @returns true if engine should retry the task
-   */
-  private async handleRateLimitWithBackoff(
-    task: TrackerTask,
-    rateLimitResult: RateLimitDetectionResult,
-    iteration: number
-  ): Promise<boolean> {
-    const currentRetries = this.rateLimitRetryMap.get(task.id) ?? 0;
-    const maxRetries = this.rateLimitConfig.maxRetries;
-
-    // Check if we've exhausted retries
-    if (currentRetries >= maxRetries) {
-      // Clear retry count - fallback will handle this
-      this.rateLimitRetryMap.delete(task.id);
-      return false;
-    }
-
-    // Calculate backoff delay
-    const { delayMs, usedRetryAfter } = this.calculateBackoffDelay(
-      currentRetries,
-      rateLimitResult.retryAfter
+    updateSessionIteration(
+      this.config.cwd,
+      this.state.currentIteration,
+      this.state.tasksCompleted
     );
-
-    // Increment retry count
-    this.rateLimitRetryMap.set(task.id, currentRetries + 1);
-
-    // Emit rate limit event
-    const event: IterationRateLimitedEvent = {
-      type: 'iteration:rate-limited',
-      timestamp: new Date().toISOString(),
-      iteration,
-      task,
-      retryAttempt: currentRetries + 1,
-      maxRetries,
-      delayMs,
-      rateLimitMessage: rateLimitResult.message,
-      usedRetryAfter,
-    };
-    this.emit(event);
-
-    // Log retry attempt
-    const delaySeconds = Math.round(delayMs / 1000);
-    const retrySource = usedRetryAfter ? 'from retryAfter header' : 'exponential backoff';
-    console.log(
-      `[rate-limit] Retry ${currentRetries + 1}/${maxRetries} in ${delaySeconds}s (${retrySource})`
-    );
-
-    // Wait for backoff delay
-    if (!this.shouldStop) {
-      await this.delay(delayMs);
-    }
-
-    return !this.shouldStop;
   }
 
   /**
-   * Clear rate limit retry count for a task (called on success).
+   * Run iteration with retries
    */
-  private clearRateLimitRetryCount(taskId: string): void {
-    this.rateLimitRetryMap.delete(taskId);
-  }
-
-  /**
-   * Run a single iteration
-   */
-  private async runIteration(task: TrackerTask): Promise<IterationResult> {
+  private async runIterationWithRetries(task: TrackerTask): Promise<IterationResult> {
     this.state.currentIteration++;
-    this.state.currentTask = task;
-    this.state.currentOutput = '';
-    this.state.currentStderr = '';
-
-    // Reset subagent tracking for this iteration
-    this.state.subagents.clear();
-    this.subagentParser.reset();
-
-    // Reset agent switch tracking for this iteration
-    this.currentIterationAgentSwitches = [];
-
-    const startedAt = new Date();
-    const iteration = this.state.currentIteration;
-
-    this.emit({
-      type: 'iteration:started',
-      timestamp: startedAt.toISOString(),
-      iteration,
+    const iteration = new Iteration(
+      this.config,
+      this.agent!,
+      this.tracker!,
       task,
-    });
+      this.state.currentIteration,
+      this.emit,
+      this.subagentParser,
+    );
+    let result = await iteration.run();
 
-    this.emit({
-      type: 'task:selected',
-      timestamp: new Date().toISOString(),
-      task,
-      iteration,
-    });
+    if (result.status === 'failed') {
+      const errorConfig = this.config.errorHandling;
+      const errorMessage = result.error ?? 'Unknown error';
 
-    // Update task status to in_progress
-    await this.tracker!.updateTaskStatus(task.id, 'in_progress');
-
-    // Emit task:activated for crash recovery tracking
-    // This allows the session to track which tasks it "owns" for reset on shutdown
-    this.emit({
-      type: 'task:activated',
-      timestamp: new Date().toISOString(),
-      task,
-      iteration,
-    });
-
-    // Build prompt (includes recent progress context)
-    const prompt = await buildPrompt(task, this.config);
-
-    // Build agent flags
-    const flags: string[] = [];
-    if (this.config.model) {
-      flags.push('--model', this.config.model);
-    }
-
-    // Check if agent supports subagent tracing
-    const supportsTracing = this.agent!.meta.supportsSubagentTracing;
-
-    // Create streaming JSONL parser if tracing is enabled
-    const jsonlParser = supportsTracing
-      ? ClaudeAgentPlugin.createStreamingJsonlParser()
-      : null;
-
-    try {
-      // Execute agent with subagent tracing if supported
-      const handle = this.agent!.execute(prompt, [], {
-        cwd: this.config.cwd,
-        flags,
-        subagentTracing: supportsTracing,
-        onStdout: (data) => {
-          this.state.currentOutput += data;
-          this.emit({
-            type: 'agent:output',
-            timestamp: new Date().toISOString(),
-            stream: 'stdout',
-            data,
-            iteration,
-          });
-
-          // Parse JSONL output for subagent events if tracing is enabled
-          if (jsonlParser) {
-            const results = jsonlParser.push(data);
-            for (const result of results) {
-              if (result.success) {
-                this.subagentParser.processMessage(result.message);
-              }
-            }
-          }
-        },
-        onStderr: (data) => {
-          this.state.currentStderr += data;
-          this.emit({
-            type: 'agent:output',
-            timestamp: new Date().toISOString(),
-            stream: 'stderr',
-            data,
-            iteration,
-          });
-        },
+      this.emit({
+        type: 'iteration:failed',
+        timestamp: new Date().toISOString(),
+        iteration: this.state.currentIteration,
+        error: errorMessage,
+        task,
+        action: errorConfig.strategy,
       });
 
-      this.currentExecution = handle;
-
-      // Wait for completion
-      const agentResult = await handle.promise;
-      this.currentExecution = null;
-
-      // Flush any remaining buffered JSONL data
-      if (jsonlParser) {
-        const remaining = jsonlParser.flush();
-        for (const result of remaining) {
-          if (result.success) {
-            this.subagentParser.processMessage(result.message);
-          }
-        }
-      }
-
-      // Check for rate limit condition before processing result
-      const rateLimitResult = this.checkForRateLimit(
-        agentResult.stdout,
-        agentResult.stderr,
-        agentResult.exitCode
-      );
-
-      if (rateLimitResult.isRateLimit) {
-        // Handle rate limit with exponential backoff
-        const shouldRetry = await this.handleRateLimitWithBackoff(
-          task,
-          rateLimitResult,
-          iteration
-        );
-
-        if (shouldRetry) {
-          // Recursively retry the iteration
-          // Decrement iteration count since runIteration increments it
-          this.state.currentIteration--;
-          return this.runIteration(task);
-        }
-
-        // Max retries exceeded for current agent - try fallback agent
-        const currentAgentPlugin = this.state.activeAgent?.plugin ?? this.config.agent.plugin;
-        this.rateLimitedAgents.add(currentAgentPlugin);
-
-        // Try to switch to fallback agent
-        const fallbackResult = await this.tryFallbackAgent(task, iteration, startedAt);
+      if (result.rateLimitResult) {
+        const fallbackResult = await this.tryFallbackAgent(task);
         if (fallbackResult.switched) {
-          // Successfully switched to fallback - retry the iteration with new agent
-          this.state.currentIteration--;
-          return this.runIteration(task);
+          return this.runIterationWithRetries(task);
         }
-
-        // No fallback available - all agents are rate limited
         if (fallbackResult.allAgentsLimited) {
-          // Emit allAgentsLimited event and pause execution
-          const allLimitedEvent: AllAgentsLimitedEvent = {
+          this.emit({
             type: 'agent:all-limited',
             timestamp: new Date().toISOString(),
             task,
             triedAgents: Array.from(this.rateLimitedAgents),
             rateLimitState: this.state.rateLimitState!,
-          };
-          this.emit(allLimitedEvent);
-
-          // Pause the engine - user intervention required
+          });
           this.pause();
         }
-
-        // Return as failed with rate limit error
-        const endedAt = new Date();
-        return {
-          iteration,
-          status: 'failed',
-          task,
-          taskCompleted: false,
-          promiseComplete: false,
-          durationMs: endedAt.getTime() - startedAt.getTime(),
-          error: `Rate limit exceeded after ${this.rateLimitConfig.maxRetries} retries: ${rateLimitResult.message}`,
-          startedAt: startedAt.toISOString(),
-          endedAt: endedAt.toISOString(),
-        };
       }
 
-      // Clear rate limit retry count on successful execution (no rate limit)
-      this.clearRateLimitRetryCount(task.id);
-
-      const endedAt = new Date();
-      const durationMs = endedAt.getTime() - startedAt.getTime();
-
-      // Check for completion signal
-      const promiseComplete = PROMISE_COMPLETE_PATTERN.test(agentResult.stdout);
-
-      // Determine if task was completed
-      const taskCompleted =
-        promiseComplete || agentResult.status === 'completed';
-
-      // Update tracker if task completed
-      if (taskCompleted) {
-        await this.tracker!.completeTask(task.id, 'Completed by agent');
-        this.emit({
-          type: 'task:completed',
-          timestamp: new Date().toISOString(),
-          task,
-          iteration,
-        });
-
-        // Clear rate-limited agents tracking on task completion
-        // This allows agents to be retried for the next task
-        this.clearRateLimitedAgents();
+      switch (errorConfig.strategy) {
+        case 'retry': {
+          const currentRetries = this.retryCountMap.get(task.id) ?? 0;
+          if (currentRetries < errorConfig.maxRetries) {
+            this.retryCountMap.set(task.id, currentRetries + 1);
+            if (errorConfig.retryDelayMs > 0 && !this.shouldStop) {
+              await this.delay(errorConfig.retryDelayMs);
+            }
+            if (!this.shouldStop) {
+              return this.runIterationWithRetries(task);
+            }
+          } else {
+            this.taskManager!.skipTask(task.id);
+            this.retryCountMap.delete(task.id);
+          }
+          break;
+        }
+        case 'skip':
+          this.taskManager!.skipTask(task.id);
+          break;
+        case 'abort':
+          break;
       }
-
-      // Determine iteration status
-      let status: IterationStatus;
-      if (agentResult.interrupted) {
-        status = 'interrupted';
-      } else if (agentResult.status === 'failed') {
-        status = 'failed';
-      } else {
-        status = 'completed';
-      }
-
-      const result: IterationResult = {
-        iteration,
-        status,
-        task,
-        agentResult,
-        taskCompleted,
-        promiseComplete,
-        durationMs,
-        startedAt: startedAt.toISOString(),
-        endedAt: endedAt.toISOString(),
-      };
-
-      // Save iteration output to .ralph-tui/iterations/ directory
-      // Include subagent trace if any subagents were spawned
-      const events = this.subagentParser.getEvents();
-      const states = this.subagentParser.getAllSubagents();
-      const subagentTrace =
-        events.length > 0 ? buildSubagentTrace(events, states) : undefined;
-
-      // Build completion summary if agent switches occurred
-      const completionSummary = this.buildCompletionSummary(result);
-
-      await saveIterationLog(this.config.cwd, result, agentResult.stdout, agentResult.stderr ?? this.state.currentStderr, {
-        config: this.config,
-        subagentTrace,
-        agentSwitches: this.currentIterationAgentSwitches.length > 0 ? [...this.currentIterationAgentSwitches] : undefined,
-        completionSummary,
-      });
-
-      // Append progress entry for cross-iteration context
-      // This provides agents with history of what's been done
-      try {
-        const progressEntry = createProgressEntry(result);
-        await appendProgress(this.config.cwd, progressEntry);
-      } catch {
-        // Don't fail iteration if progress append fails
-      }
-
-      this.emit({
-        type: 'iteration:completed',
-        timestamp: endedAt.toISOString(),
-        result,
-      });
-
-      return result;
-    } catch (error) {
-      const endedAt = new Date();
-      const errorMessage =
-        error instanceof Error ? error.message : String(error);
-
-      // Note: We don't emit iteration:failed here anymore - it's handled
-      // by runIterationWithErrorHandling which determines the action.
-      // This keeps the error handling logic centralized.
-
-      const failedResult: IterationResult = {
-        iteration,
-        status: 'failed',
-        task,
-        taskCompleted: false,
-        promiseComplete: false,
-        durationMs: endedAt.getTime() - startedAt.getTime(),
-        error: errorMessage,
-        startedAt: startedAt.toISOString(),
-        endedAt: endedAt.toISOString(),
-      };
-
-      // Append progress entry for failed iterations too
-      try {
-        const progressEntry = createProgressEntry(failedResult);
-        await appendProgress(this.config.cwd, progressEntry);
-      } catch {
-        // Don't fail iteration if progress append fails
-      }
-
-      return failedResult;
-    } finally {
-      this.state.currentTask = null;
     }
+
+    this.state.iterations.push(result);
+    return result;
   }
+
 
   /**
    * Stop the execution loop
@@ -1167,35 +662,6 @@ export class ExecutionEngine {
    */
   private delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
-  }
-
-  /**
-   * Calculate exponential backoff delay for rate limit retries.
-   * Uses formula: baseBackoffMs * 3^attempt (5s, 15s, 45s with default 5s base)
-   *
-   * @param attempt - The retry attempt number (0-based)
-   * @param retryAfter - Optional retryAfter value from rate limit response (in seconds)
-   * @returns Object with delay in milliseconds and whether retryAfter was used
-   */
-  private calculateBackoffDelay(
-    attempt: number,
-    retryAfter?: number
-  ): { delayMs: number; usedRetryAfter: boolean } {
-    // If retryAfter is provided from the rate limit response, use it
-    if (retryAfter !== undefined && retryAfter > 0) {
-      return {
-        delayMs: retryAfter * 1000, // Convert seconds to milliseconds
-        usedRetryAfter: true,
-      };
-    }
-
-    // Otherwise calculate exponential backoff: base * 3^attempt
-    // With default base of 5000ms: 5s, 15s, 45s
-    const delayMs = this.rateLimitConfig.baseBackoffMs * Math.pow(3, attempt);
-    return {
-      delayMs,
-      usedRetryAfter: false,
-    };
   }
 
   /**
@@ -1565,14 +1031,10 @@ export class ExecutionEngine {
    * Initializes the fallback agent with the same config/options as primary.
    *
    * @param task - Current task being processed
-   * @param iteration - Current iteration number
-   * @param startedAt - When the iteration started
    * @returns Object indicating whether switch occurred and if all agents are limited
    */
   private async tryFallbackAgent(
     task: TrackerTask,
-    iteration: number,
-    startedAt: Date
   ): Promise<{ switched: boolean; allAgentsLimited: boolean }> {
     const nextFallback = this.getNextFallbackAgent();
 
@@ -1604,15 +1066,12 @@ export class ExecutionEngine {
           `[fallback] Agent '${nextFallback}' not available: ${detectResult.error}`
         );
         this.rateLimitedAgents.add(nextFallback);
-        return this.tryFallbackAgent(task, iteration, startedAt);
+        return this.tryFallbackAgent(task);
       }
 
       // Switch to fallback agent
       this.agent = fallbackInstance;
       this.switchToFallbackAgent(nextFallback);
-
-      // Clear rate limit retry count for the task since we're switching agents
-      this.clearRateLimitRetryCount(task.id);
 
       console.log(
         `[fallback] Switched from '${this.config.agent.plugin}' to '${nextFallback}'`
@@ -1627,52 +1086,8 @@ export class ExecutionEngine {
 
       // Mark this fallback as unavailable and try the next one
       this.rateLimitedAgents.add(nextFallback);
-      return this.tryFallbackAgent(task, iteration, startedAt);
+      return this.tryFallbackAgent(task);
     }
-  }
-
-  /**
-   * Build a completion summary string for the iteration.
-   * Returns a human-readable summary when agent switches occurred.
-   *
-   * @param result - The iteration result
-   * @returns Completion summary string or undefined if no switches occurred
-   */
-  private buildCompletionSummary(result: IterationResult): string | undefined {
-    // No switches during this iteration - no special summary needed
-    if (this.currentIterationAgentSwitches.length === 0) {
-      return undefined;
-    }
-
-    const currentAgent = this.state.activeAgent?.plugin ?? this.config.agent.plugin;
-    const statusWord = result.taskCompleted ? 'Completed' : result.status === 'failed' ? 'Failed' : 'Finished';
-
-    // Check if we're on a fallback agent
-    const lastSwitch = this.currentIterationAgentSwitches[this.currentIterationAgentSwitches.length - 1];
-    if (lastSwitch && lastSwitch.reason === 'fallback') {
-      return `${statusWord} on fallback (${currentAgent}) due to rate limit`;
-    }
-
-    // Check if we recovered to primary during this iteration
-    if (lastSwitch && lastSwitch.reason === 'primary') {
-      const fallbackSwitches = this.currentIterationAgentSwitches.filter(s => s.reason === 'fallback');
-      if (fallbackSwitches.length > 0) {
-        const fallbackAgent = fallbackSwitches[0].to;
-        return `${statusWord} on primary after recovering from fallback (${fallbackAgent})`;
-      }
-      return `${statusWord} on primary (${currentAgent}) after recovery`;
-    }
-
-    // Generic summary for other cases
-    return `${statusWord} with ${this.currentIterationAgentSwitches.length} agent switch(es)`;
-  }
-
-  /**
-   * Clear rate-limited agents tracking.
-   * Called when a task completes successfully to allow agents to be used again.
-   */
-  private clearRateLimitedAgents(): void {
-    this.rateLimitedAgents.clear();
   }
 
   /**

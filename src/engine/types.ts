@@ -185,6 +185,7 @@ export interface IterationResult {
 
   /** Timestamp when iteration ended (ISO 8601) */
   endedAt: string;
+  rateLimitResult?: import('./rate-limit-detector.js').RateLimitDetectionResult;
 }
 
 /**
